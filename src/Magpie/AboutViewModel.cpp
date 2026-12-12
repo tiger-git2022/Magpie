@@ -236,7 +236,7 @@ Uri AboutViewModel::UpdateReleaseNotesLink() const noexcept {
 		return nullptr;
 	}
 
-	return Uri(StrHelper::Concat(L"https://github.com/Blinue/Magpie/releases/tag/",
+	return Uri(StrHelper::Concat(L"https://github.com/tiger-git2022/Magpie/releases/tag/",
 		UpdateService::Get().Tag()));
 }
 

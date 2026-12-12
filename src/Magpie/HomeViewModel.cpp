@@ -136,7 +136,7 @@ void HomeViewModel::DownloadAndInstall() {
 
 void HomeViewModel::ReleaseNotes() {
 	std::wstring url = StrHelper::Concat(
-		L"https://github.com/Blinue/Magpie/releases/tag/",
+		L"https://github.com/tiger-git2022/Magpie/releases/tag/",
 		UpdateService::Get().Tag()
 	);
 	Win32Helper::OpenUrl(url.c_str());

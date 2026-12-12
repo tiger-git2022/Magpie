@@ -31,6 +31,10 @@ static constexpr Version MAGPIE_VERSION(MP_MAJOR_VERSION, MP_MINOR_VERSION, MP_P
 
 static constexpr uint32_t MD5_HASH_LENGTH = 16;
 
+static constexpr std::wstring_view FORK_UPDATE_PROXY_ORIGIN = L"https://gh.19890704.xyz";
+static constexpr std::wstring_view FORK_UPDATE_REPO = L"tiger-git2022/Magpie";
+static constexpr std::wstring_view GITHUB_URL_PREFIX = L"https://github.com/";
+
 void UpdateService::Initialize() noexcept {
 	// 只有发布版本能检查更新
 #ifdef MP_VERSION_STRING
@@ -63,26 +67,47 @@ fire_and_forget UpdateService::CheckForUpdatesAsync(bool isAutoUpdate) {
 
 	// 由于使用原位解析，缓冲区必须在 rapidjson::Document 使用完毕后释放
 	IBuffer buffer{ nullptr };
-	try {
+	bool usedProxy = false;
+	{
 		HttpClient httpClient;
-		buffer = co_await httpClient.GetBufferAsync(
-			Uri(AppSettings::Get().IsCheckForPreviewUpdates()
-			? L"https://raw.githubusercontent.com/Blinue/Magpie/dev/version.json"
-			: L"https://raw.githubusercontent.com/Blinue/Magpie/main/version.json"));
-	} catch (const hresult_error& e) {
-		Logger::Get().ComError(
-			StrHelper::Concat("检查更新失败: ", StrHelper::UTF16ToUTF8(e.message())),
-			e.code()
+		const std::wstring proxyUrl = StrHelper::Concat(
+			FORK_UPDATE_PROXY_ORIGIN, L"/github/", FORK_UPDATE_REPO,
+			L"/releases/latest/download/version.json"
+		);
+		const std::wstring directUrl = StrHelper::Concat(
+			GITHUB_URL_PREFIX, FORK_UPDATE_REPO,
+			L"/releases/latest/download/version.json"
 		);
 
-		if (e.code() == HTTP_E_STATUS_NOT_FOUND) {
-			// 404 表示没有更新可用
-			_Status(UpdateStatus::NoUpdate);
-		} else {
-			_Status(UpdateStatus::ErrorWhileChecking);
+		try {
+			buffer = co_await httpClient.GetBufferAsync(Uri(proxyUrl));
+			usedProxy = true;
+		} catch (const hresult_error& e) {
+			Logger::Get().ComWarn(
+				StrHelper::Concat("通过代理域名检查更新失败，尝试直连 GitHub: ", StrHelper::UTF16ToUTF8(e.message())),
+				e.code()
+			);
 		}
-		
-		co_return;
+
+		if (!buffer) {
+			try {
+				buffer = co_await httpClient.GetBufferAsync(Uri(directUrl));
+			} catch (const hresult_error& e) {
+				Logger::Get().ComError(
+					StrHelper::Concat("检查更新失败: ", StrHelper::UTF16ToUTF8(e.message())),
+					e.code()
+				);
+
+				if (e.code() == HTTP_E_STATUS_NOT_FOUND) {
+					// 404 表示没有更新可用
+					_Status(UpdateStatus::NoUpdate);
+				} else {
+					_Status(UpdateStatus::ErrorWhileChecking);
+				}
+
+				co_return;
+			}
+		}
 	}
 
 	rapidjson::Document doc;
@@ -168,6 +193,13 @@ fire_and_forget UpdateService::CheckForUpdatesAsync(bool isAutoUpdate) {
 		Logger::Get().Error("解析 url 失败");
 		_Status(UpdateStatus::ErrorWhileChecking);
 		co_return;
+	}
+
+	if (usedProxy && _binaryUrl.starts_with(GITHUB_URL_PREFIX)) {
+		_binaryUrl = StrHelper::Concat(
+			FORK_UPDATE_PROXY_ORIGIN, L"/github/",
+			std::wstring_view(_binaryUrl).substr(GITHUB_URL_PREFIX.size())
+		);
 	}
 
 	if (!JsonHelper::ReadString(platformObj, "hash", _binaryHash, true) || _binaryHash.empty()) {

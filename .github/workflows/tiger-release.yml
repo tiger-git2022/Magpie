@@ -1,0 +1,197 @@
+# Fork (tiger-git2022/Magpie): build custom Magpie x64 and publish it as a GitHub Release.
+#
+# Version scheme (same as tiger-git2022/mihon, nga-client, s1-next):
+# .github/fork-version holds X.Y (e.g. 1.0); Z auto-increments from existing vX.Y.* tags starting at 0.
+# The in-app UpdateService fetches /releases/latest/download/version.json via https://gh.19890704.xyz
+# (falling back to https://github.com) and compares MAJOR.MINOR.PATCH.
+name: Tiger Release
+
+on:
+  push:
+    branches:
+      - custom
+    paths-ignore:
+      - '**.md'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Release even if this commit has already been released'
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Branch to release'
+        type: string
+        default: custom
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & publish release
+    runs-on: windows-2025-vs2026
+    concurrency:
+      group: tiger-release
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Compute version
+        id: version
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin
+
+          existing=$(git tag --points-at HEAD --list 'v[0-9]*' | head -n 1 || true)
+          if [ -n "$existing" ] && [ "$FORCE" != "true" ]; then
+            echo "Commit $(git rev-parse --short HEAD) was already released as $existing, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          series=$(tr -d '[:space:]' < .github/fork-version)
+          if ! [[ "$series" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::.github/fork-version must hold MAJOR.MINOR, such as 1.0, not '$series'"
+            exit 1
+          fi
+
+          last=$(git tag --list "v${series}.*" | sed "s/^v${series}\.//" | grep -E '^[0-9]+$' | sort -n | tail -n 1 || true)
+          if [ -n "$last" ]; then patch=$(( last + 1 )); else patch=0; fi
+          version_name="$series.$patch"
+
+          newest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          if [ -n "$newest" ] && [ "$(printf '%s\n' "$newest" "v$version_name" | sort -V | tail -n 1)" != "v$version_name" ]; then
+            echo "::error::v$version_name would be older than $newest, raise .github/fork-version"
+            exit 1
+          fi
+
+          IFS=. read -r major minor <<< "$series"
+          previous=$(git tag --list "v${series}.*" | sort -V | tail -n 1 || true)
+
+          {
+            echo "skip=false"
+            echo "major=$major"
+            echo "minor=$minor"
+            echo "patch=$patch"
+            echo "version_name=$version_name"
+            echo "tag=v$version_name"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing v$version_name (major=$major minor=$minor patch=$patch), previous: ${previous:-none}"
+
+      - name: Setup Python
+        if: steps.version.outputs.skip != 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Setup Conan
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          pip install conan
+          conan export .github/conan/kuba-zip --version=0.3.2 --user=tiger --channel=local
+
+      - name: Load Conan cache
+        if: steps.version.outputs.skip != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.conan2/p
+          key: Conan-${{ hashFiles('src/**/conanfile.txt', '.github/conan/**') }}-clang-cl-x64
+
+      - name: Build x64
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          python scripts/publish.py --compiler=clang-cl --platform=x64 --version-major=${{ steps.version.outputs.major }} --version-minor=${{ steps.version.outputs.minor }} --version-patch=${{ steps.version.outputs.patch }} --version-string=${{ steps.version.outputs.version_name }}
+
+      - name: Package zip and version.json
+        if: steps.version.outputs.skip != 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          python - << 'PYEOF'
+          import os, shutil, hashlib, json
+          os.makedirs('dist', exist_ok=True)
+          tag = os.environ['TAG']
+          ver = os.environ['VERSION_NAME']
+          repo = os.environ['GITHUB_REPOSITORY']
+          pkg_base = f'dist/Magpie-{tag}-x64'
+          shutil.make_archive(pkg_base, 'zip', 'publish/x64')
+          zip_path = pkg_base + '.zip'
+          with open(zip_path, 'rb') as f:
+              md5 = hashlib.file_digest(f, hashlib.md5).hexdigest()
+          version_obj = {
+              'version': ver,
+              'tag': tag,
+              'binary': {
+                  'x64': {
+                      'url': f'https://github.com/{repo}/releases/download/{tag}/Magpie-{tag}-x64.zip',
+                      'hash': md5,
+                  }
+              }
+          }
+          with open('dist/version.json', 'w', encoding='utf-8') as f:
+              json.dump(version_obj, f, indent=4)
+          print(json.dumps(version_obj, indent=4))
+          PYEOF
+
+      - name: Write release notes
+        if: steps.version.outputs.skip != 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PREVIOUS" ]; then
+            changes=$(git log --first-parent --pretty='- %s (%h)' "$PREVIOUS..HEAD")
+          else
+            changes=$(git log --first-parent --pretty='- %s (%h)' -n 15 HEAD)
+          fi
+          cat > release-notes.md <<EOF
+          基于上游 [Blinue/Magpie](https://github.com/Blinue/Magpie) \`dev\` 分支构建的自用定制版：
+          - 性能分析器新增源分辨率、原生分辨率比对（含 DPI 缩放偏差提醒）与输出分辨率/倍率显示
+          - 自动检测 RPG Maker MV/MZ（NW.js）游戏并向 \`package.json\` 写入 \`--force-device-scale-factor=1\`
+          - 自动更新切换至本仓库并优先走代理域名（\`gh.19890704.xyz\`），失败自动回退直连 GitHub
+
+          ### 本次更新
+          ${changes:-- 无代码改动}
+
+          ### 下载
+          \`Magpie-$TAG-x64.zip\`（Windows x64）
+
+          ---
+
+          Custom fork of [Blinue/Magpie](https://github.com/Blinue/Magpie) (\`dev\`):
+          - Profiler overlay displays source resolution, native design resolution match/DPI scaling warning, and output resolution with scale factor.
+          - Automatically patches RPG Maker MV/MZ \`package.json\` with \`--force-device-scale-factor=1\`.
+          - Auto-update points to this fork via \`gh.19890704.xyz\` with direct GitHub fallback.
+          EOF
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "dist/Magpie-$TAG-x64.zip" "dist/version.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$(git rev-parse HEAD)" \
+            --title "Magpie (Custom) $TAG" \
+            --notes-file release-notes.md \
+            --latest
