@@ -8,6 +8,7 @@
 #include "CandidateWindowItem.h"
 #include "LocalizationService.h"
 #include "ProfileService.h"
+#include "StrHelper.h"
 #include "Win32Helper.h"
 #include <dwmapi.h>
 
@@ -155,8 +156,11 @@ void NewProfileViewModel::CandidateWindowIndex(int value) {
 	RaisePropertyChanged(L"CandidateWindowIndex");
 
 	if (value >= 0) {
-		Name(get_self<CandidateWindowItem>(_candidateWindows.GetAt(value)
-			.try_as<winrt::Magpie::CandidateWindowItem>())->DefaultProfileName());
+		CandidateWindowItem* selectedItem = get_self<CandidateWindowItem>(_candidateWindows.GetAt(value)
+			.try_as<winrt::Magpie::CandidateWindowItem>());
+		std::wstring title(selectedItem->Title());
+		StrHelper::Trim(title);
+		Name(title.empty() ? selectedItem->DefaultProfileName() : hstring(title));
 	} else {
 		Name({});
 	}
