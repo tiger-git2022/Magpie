@@ -990,6 +990,73 @@ bool OverlayDrawer::_DrawProfiler(const SmallVector<float>& effectTimings, uint3
 	ImGui::TextUnformatted(StrHelper::Concat("GPU: ", _hardwareInfo.gpuName).c_str());
 	const std::string& captureMethodStr = _GetResourceString(L"Overlay_Profiler_CaptureMethod");
 	ImGui::TextUnformatted(StrHelper::Concat(captureMethodStr.c_str(), ": ", renderer.FrameSource().Name()).c_str());
+	{
+		const SIZE srcSize = Win32Helper::GetSizeOfRect(renderer.SrcRect());
+		const SIZE destSize = Win32Helper::GetSizeOfRect(renderer.DestRect());
+		const SrcResolutionInfo& resInfo = ScalingWindow::Get().ResolutionInfo();
+
+		const std::string& srcResolutionStr = _GetResourceString(L"Overlay_Profiler_SourceResolution");
+		ImGui::TextUnformatted(fmt::format("{}: {}x{}", srcResolutionStr, srcSize.cx, srcSize.cy).c_str());
+
+		if (resInfo.nativeDesignSize.cx > 0 && resInfo.nativeDesignSize.cy > 0) {
+			const std::string& nativeResolutionStr = _GetResourceString(L"Overlay_Profiler_NativeResolution");
+			const bool isMatched =
+				std::abs(srcSize.cx - resInfo.nativeDesignSize.cx) <= 8 &&
+				std::abs(srcSize.cy - resInfo.nativeDesignSize.cy) <= 8;
+			if (isMatched) {
+				const std::string& matchedStr = _GetResourceString(L"Overlay_Profiler_NativeResolution_Match");
+				ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(120, 230, 140, 255));
+				ImGui::TextUnformatted(fmt::format("{}: {}x{} ({})",
+					nativeResolutionStr,
+					resInfo.nativeDesignSize.cx,
+					resInfo.nativeDesignSize.cy,
+					matchedStr).c_str());
+				ImGui::PopStyleColor();
+			} else {
+				const float ratioX = static_cast<float>(srcSize.cx) / static_cast<float>(resInfo.nativeDesignSize.cx);
+				const float ratioY = static_cast<float>(srcSize.cy) / static_cast<float>(resInfo.nativeDesignSize.cy);
+				const float avgRatio = (ratioX + ratioY) * 0.5f;
+				const std::string& mismatchStr = _GetResourceString(L"Overlay_Profiler_NativeResolution_Mismatch");
+				ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 200, 70, 255));
+				ImGui::TextUnformatted(fmt::format("{}: {}x{} ({} {:.2f}x)",
+					nativeResolutionStr,
+					resInfo.nativeDesignSize.cx,
+					resInfo.nativeDesignSize.cy,
+					mismatchStr,
+					avgRatio).c_str());
+				ImGui::PopStyleColor();
+			}
+		} else if (resInfo.isSystemDpiScaled && resInfo.systemDpiScale > 1.01f) {
+			const LONG estW = std::lround(static_cast<double>(srcSize.cx) / static_cast<double>(resInfo.systemDpiScale));
+			const LONG estH = std::lround(static_cast<double>(srcSize.cy) / static_cast<double>(resInfo.systemDpiScale));
+			const int dpiPercent = static_cast<int>(std::lround(resInfo.systemDpiScale * 100.0f));
+			const std::string& dpiWarningStr = _GetResourceString(L"Overlay_Profiler_DpiScaled");
+			ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 200, 70, 255));
+			ImGui::TextUnformatted(fmt::format(fmt::runtime(dpiWarningStr), dpiPercent, estW, estH).c_str());
+			ImGui::PopStyleColor();
+		}
+
+		const std::string& outputResolutionStr = _GetResourceString(L"Overlay_Profiler_OutputResolution");
+		if (srcSize.cx > 0 && srcSize.cy > 0) {
+			const float scaleX = static_cast<float>(destSize.cx) / static_cast<float>(srcSize.cx);
+			const float scaleY = static_cast<float>(destSize.cy) / static_cast<float>(srcSize.cy);
+			if (std::abs(scaleX - scaleY) < 0.02f) {
+				ImGui::TextUnformatted(fmt::format("{}: {}x{} ({:.2f}x)",
+					outputResolutionStr, destSize.cx, destSize.cy, scaleX).c_str());
+			} else {
+				ImGui::TextUnformatted(fmt::format("{}: {}x{} ({:.2f}x / {:.2f}x)",
+					outputResolutionStr, destSize.cx, destSize.cy, scaleX, scaleY).c_str());
+			}
+		} else {
+			ImGui::TextUnformatted(fmt::format("{}: {}x{}", outputResolutionStr, destSize.cx, destSize.cy).c_str());
+		}
+
+		if (resInfo.rpgMakerPackageJsonPatched) {
+			ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 200, 70, 255));
+			ImGui::TextUnformatted(_GetResourceString(L"Overlay_Profiler_RpgmDpiPatched").c_str());
+			ImGui::PopStyleColor();
+		}
+	}
 	if (options.IsStatisticsForDynamicDetectionEnabled() &&
 		options.duplicateFrameDetectionMode == DuplicateFrameDetectionMode::Dynamic) {
 		const std::pair<uint32_t, uint32_t> statistics =

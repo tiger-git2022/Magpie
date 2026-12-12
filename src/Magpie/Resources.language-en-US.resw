@@ -1138,4 +1138,31 @@
   <data name="ScalingModes_EffectParametersFlyout_Reset.Text" xml:space="preserve">
     <value>Reset to defaults</value>
   </data>
+  <data name="Overlay_Profiler_SourceResolution" xml:space="preserve">
+    <value>Source resolution</value>
+  </data>
+  <data name="Overlay_Profiler_NativeResolution" xml:space="preserve">
+    <value>Native resolution</value>
+  </data>
+  <data name="Overlay_Profiler_NativeResolution_Match" xml:space="preserve">
+    <value>1:1</value>
+  </data>
+  <data name="Overlay_Profiler_NativeResolution_Mismatch" xml:space="preserve">
+    <value>scaled</value>
+  </data>
+  <data name="Overlay_Profiler_OutputResolution" xml:space="preserve">
+    <value>Output resolution</value>
+  </data>
+  <data name="Overlay_Profiler_DpiScaled" xml:space="preserve">
+    <value>DPI scaled: {}% (logical ~{}x{})</value>
+  </data>
+  <data name="Overlay_Profiler_RpgmDpiPatched" xml:space="preserve">
+    <value>Auto-patched package.json (restart game)</value>
+  </data>
+  <data name="Message_RpgmDpiPatched_Title" xml:space="preserve">
+    <value>RPG Maker DPI scaling fixed</value>
+  </data>
+  <data name="Message_RpgmDpiPatched_Content" xml:space="preserve">
+    <value>Added --force-device-scale-factor=1 to package.json. Please restart the game to apply.</value>
+  </data>
 </root>

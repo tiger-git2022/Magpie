@@ -9,6 +9,19 @@ namespace Magpie {
 
 class CursorManager;
 
+struct SrcResolutionInfo {
+	// 从游戏配置（如 RPG Maker MV/MZ）解析出的原生设计分辨率，未知时为 { 0, 0 }
+	SIZE nativeDesignSize{};
+	// 源窗口所在显示器的有效 DPI
+	uint32_t monitorDpi = USER_DEFAULT_SCREEN_DPI;
+	// Windows DWM 是否对该窗口进行了 DPI 缩放拉伸
+	bool isSystemDpiScaled = false;
+	// Windows DWM 拉伸倍率（未拉伸时为 1.0f）
+	float systemDpiScale = 1.0f;
+	// 本次启动缩放时是否刚自动向 RPG Maker 的 package.json 写入了 --force-device-scale-factor=1
+	bool rpgMakerPackageJsonPatched = false;
+};
+
 class ScalingWindow final : public BaseWindow<ScalingWindow>, public Singleton<ScalingWindow> {
 	using base_type = BaseWindow<ScalingWindow>;
 	friend base_type;
@@ -70,6 +83,10 @@ public:
 
 	const class CursorManager& CursorManager() const noexcept {
 		return *_cursorManager;
+	}
+
+	const SrcResolutionInfo& ResolutionInfo() const noexcept {
+		return _srcResolutionInfo;
 	}
 
 	bool IsSrcRepositioning() const noexcept {
@@ -184,6 +201,7 @@ private:
 	std::unique_ptr<class CursorManager> _cursorManager;
 
 	class SrcTracker _srcTracker;
+	SrcResolutionInfo _srcResolutionInfo{};
 
 	KeepScreenOnHelper::Guard _keepScreenOnGuard;
 	wil::unique_mutex_nothrow _exclModeMutex;

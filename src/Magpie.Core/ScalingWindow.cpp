@@ -3,13 +3,21 @@
 #include "CommonSharedConstants.h"
 #include "CursorManager.h"
 #include "ExclModeHelper.h"
+#include "LocalizationService.h"
 #include "Logger.h"
 #include "Renderer.h"
 #include "Win32Helper.h"
 #include "WindowHelper.h"
+#include <charconv>
 #include <dwmapi.h>
+#include <rapidjson/document.h>
+#include <rapidjson/prettywriter.h>
+#include <rapidjson/stringbuffer.h>
 #include <ShellScalingApi.h>
 #include <timeapi.h>
+
+// 禁用 rapidjson 中的静态分析警告
+// NOLINTBEGIN(clang-analyzer-core.NullPointerArithm)
 
 namespace Magpie {
 
@@ -20,6 +28,295 @@ static constexpr int WINDOWED_MODE_MIN_SPACE_AROUND = 2 * 50;
 
 static bool IsTopmostWindow(HWND hWnd) noexcept {
 	return GetWindowExStyle(hWnd) & WS_EX_TOPMOST;
+}
+
+static std::string_view StripUtf8Bom(std::string_view text) noexcept {
+	if (text.size() >= 3 &&
+		static_cast<unsigned char>(text[0]) == 0xEF &&
+		static_cast<unsigned char>(text[1]) == 0xBB &&
+		static_cast<unsigned char>(text[2]) == 0xBF
+	) {
+		return text.substr(3);
+	}
+	return text;
+}
+
+static bool TryParsePositiveInt(const rapidjson::Value& val, LONG& out) noexcept {
+	if (val.IsInt()) {
+		const int v = val.GetInt();
+		if (v > 0 && v <= 16384) {
+			out = static_cast<LONG>(v);
+			return true;
+		}
+		return false;
+	}
+
+	if (val.IsString()) {
+		std::string_view sv(val.GetString(), val.GetStringLength());
+		while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
+			sv.remove_prefix(1);
+		}
+		while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) {
+			sv.remove_suffix(1);
+		}
+		int v = 0;
+		const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+		if (ec == std::errc{} && ptr == sv.data() + sv.size() && v > 0 && v <= 16384) {
+			out = static_cast<LONG>(v);
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static bool TryReadRpgmMzDesignResolution(const std::filesystem::path& exeDir, SIZE& outSize) noexcept {
+	const std::filesystem::path systemJsonPath = exeDir / L"data" / L"System.json";
+	if (!Win32Helper::FileExists(systemJsonPath.c_str())) {
+		return false;
+	}
+
+	std::string content;
+	if (!Win32Helper::ReadTextFile(systemJsonPath.c_str(), content)) {
+		return false;
+	}
+
+	const std::string_view jsonView = StripUtf8Bom(content);
+	rapidjson::Document doc;
+	doc.Parse<rapidjson::kParseCommentsFlag | rapidjson::kParseTrailingCommasFlag>(
+		jsonView.data(), jsonView.size());
+	if (doc.HasParseError() || !doc.IsObject()) {
+		return false;
+	}
+
+	const auto advIt = doc.FindMember("advanced");
+	if (advIt != doc.MemberEnd() && advIt->value.IsObject()) {
+		const auto wIt = advIt->value.FindMember("screenWidth");
+		const auto hIt = advIt->value.FindMember("screenHeight");
+		LONG w = 0;
+		LONG h = 0;
+		if (wIt != advIt->value.MemberEnd() && hIt != advIt->value.MemberEnd() &&
+			TryParsePositiveInt(wIt->value, w) && TryParsePositiveInt(hIt->value, h)
+		) {
+			outSize = { w, h };
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static bool TryReadRpgmPluginsResolution(const std::filesystem::path& pluginsPath, SIZE& outSize) noexcept {
+	if (!Win32Helper::FileExists(pluginsPath.c_str())) {
+		return false;
+	}
+
+	std::string content;
+	if (!Win32Helper::ReadTextFile(pluginsPath.c_str(), content)) {
+		return false;
+	}
+
+	const std::string_view text = StripUtf8Bom(content);
+	const size_t arrayStart = text.find('[');
+	const size_t arrayEnd = text.rfind(']');
+	if (arrayStart == std::string_view::npos || arrayEnd == std::string_view::npos || arrayEnd <= arrayStart) {
+		return false;
+	}
+
+	const std::string_view jsonView = text.substr(arrayStart, arrayEnd - arrayStart + 1);
+	rapidjson::Document doc;
+	doc.Parse<rapidjson::kParseCommentsFlag | rapidjson::kParseTrailingCommasFlag>(
+		jsonView.data(), jsonView.size());
+	if (doc.HasParseError() || !doc.IsArray()) {
+		return false;
+	}
+
+	bool found = false;
+	for (const rapidjson::Value& plugin : doc.GetArray()) {
+		if (!plugin.IsObject()) {
+			continue;
+		}
+
+		const auto statusIt = plugin.FindMember("status");
+		if (statusIt == plugin.MemberEnd() || !statusIt->value.IsBool() || !statusIt->value.GetBool()) {
+			continue;
+		}
+
+		const auto paramsIt = plugin.FindMember("parameters");
+		if (paramsIt == plugin.MemberEnd() || !paramsIt->value.IsObject()) {
+			continue;
+		}
+
+		const auto& params = paramsIt->value;
+		static constexpr std::pair<const char*, const char*> KEY_PAIRS[] = {
+			{ "screenWidth", "screenHeight" },
+			{ "Screen Width", "Screen Height" },
+			{ "ScreenWidth", "ScreenHeight" }
+		};
+
+		for (const auto& [wKey, hKey] : KEY_PAIRS) {
+			const auto wIt = params.FindMember(wKey);
+			const auto hIt = params.FindMember(hKey);
+			LONG w = 0;
+			LONG h = 0;
+			if (wIt != params.MemberEnd() && hIt != params.MemberEnd() &&
+				TryParsePositiveInt(wIt->value, w) && TryParsePositiveInt(hIt->value, h)
+			) {
+				outSize = { w, h };
+				found = true;
+			}
+		}
+	}
+
+	return found;
+}
+
+static SrcResolutionInfo InspectSrcResolutionAndPatchRpgm(HWND hwndSrc) noexcept {
+	SrcResolutionInfo info{};
+
+	// 1. 检测显示器 DPI 与 Windows DWM DPI 缩放状态
+	if (HMONITOR hMon = MonitorFromWindow(hwndSrc, MONITOR_DEFAULTTONEAREST)) {
+		UINT dpiX = USER_DEFAULT_SCREEN_DPI;
+		UINT dpiY = USER_DEFAULT_SCREEN_DPI;
+		if (SUCCEEDED(GetDpiForMonitor(hMon, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX > 0) {
+			info.monitorDpi = dpiX;
+		}
+	}
+
+	const DPI_AWARENESS_CONTEXT dpiCtx = GetWindowDpiAwarenessContext(hwndSrc);
+	const DPI_AWARENESS awareness = GetAwarenessFromDpiAwarenessContext(dpiCtx);
+	if (awareness == DPI_AWARENESS_UNAWARE) {
+		if (info.monitorDpi > USER_DEFAULT_SCREEN_DPI) {
+			info.isSystemDpiScaled = true;
+			info.systemDpiScale = static_cast<float>(info.monitorDpi) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+		}
+	} else if (awareness == DPI_AWARENESS_SYSTEM_AWARE) {
+		const UINT systemDpi = GetDpiForSystem();
+		if (systemDpi > 0 && info.monitorDpi != systemDpi) {
+			info.isSystemDpiScaled = true;
+			info.systemDpiScale = static_cast<float>(info.monitorDpi) / static_cast<float>(systemDpi);
+		}
+	}
+
+	// 2. 检测是否为 RPG Maker MV / MZ（NW.js）游戏，解析设计分辨率并自动写入 package.json
+	const std::wstring exePathStr = Win32Helper::GetWindowExePath(hwndSrc);
+	if (exePathStr.empty()) {
+		return info;
+	}
+
+	const std::filesystem::path exeDir = std::filesystem::path(exePathStr).parent_path();
+	const std::filesystem::path packageJsonPath = exeDir / L"package.json";
+	const std::filesystem::path nwDllPath = exeDir / L"nw.dll";
+	if (!Win32Helper::FileExists(packageJsonPath.c_str()) || !Win32Helper::FileExists(nwDllPath.c_str())) {
+		return info;
+	}
+
+	const bool isRpgmMv =
+		Win32Helper::FileExists((exeDir / L"www" / L"js" / L"rpg_core.js").c_str()) ||
+		Win32Helper::FileExists((exeDir / L"www" / L"data" / L"System.json").c_str());
+	const bool isRpgmMz =
+		Win32Helper::FileExists((exeDir / L"js" / L"rmmz_core.js").c_str()) ||
+		Win32Helper::FileExists((exeDir / L"data" / L"System.json").c_str());
+	if (!isRpgmMv && !isRpgmMz) {
+		return info;
+	}
+
+	std::string pkgContent;
+	if (!Win32Helper::ReadTextFile(packageJsonPath.c_str(), pkgContent)) {
+		return info;
+	}
+
+	const std::string_view pkgView = StripUtf8Bom(pkgContent);
+	rapidjson::Document pkgDoc;
+	pkgDoc.Parse<rapidjson::kParseCommentsFlag | rapidjson::kParseTrailingCommasFlag>(
+		pkgView.data(), pkgView.size());
+	if (pkgDoc.HasParseError() || !pkgDoc.IsObject()) {
+		Logger::Get().Warn(fmt::format("解析 RPG Maker package.json 失败: {}",
+			StrHelper::UTF16ToUTF8(packageJsonPath.native())));
+		return info;
+	}
+
+	// 解析 RPG Maker 原生设计分辨率：优先 MZ System.json / MV plugins.js，其次 package.json window，默认 816x624
+	SIZE designSize{ 816, 624 };
+	const auto winIt = pkgDoc.FindMember("window");
+	if (winIt != pkgDoc.MemberEnd() && winIt->value.IsObject()) {
+		const auto wIt = winIt->value.FindMember("width");
+		const auto hIt = winIt->value.FindMember("height");
+		LONG w = 0;
+		LONG h = 0;
+		if (wIt != winIt->value.MemberEnd() && hIt != winIt->value.MemberEnd() &&
+			TryParsePositiveInt(wIt->value, w) && TryParsePositiveInt(hIt->value, h)
+		) {
+			designSize = { w, h };
+		}
+	}
+
+	if (isRpgmMz) {
+		TryReadRpgmMzDesignResolution(exeDir, designSize);
+		TryReadRpgmPluginsResolution(exeDir / L"js" / L"plugins.js", designSize);
+	} else {
+		TryReadRpgmPluginsResolution(exeDir / L"www" / L"js" / L"plugins.js", designSize);
+	}
+	info.nativeDesignSize = designSize;
+
+	// 自动写入 --force-device-scale-factor=1（如果尚未存在）
+	static constexpr std::string_view SCALE_FLAG_KEY = "--force-device-scale-factor";
+	static constexpr std::string_view SCALE_FLAG = "--force-device-scale-factor=1";
+
+	auto& allocator = pkgDoc.GetAllocator();
+	const auto argsIt = pkgDoc.FindMember("chromium-args");
+	if (argsIt == pkgDoc.MemberEnd()) {
+		rapidjson::Value val;
+		val.SetString(SCALE_FLAG.data(), static_cast<rapidjson::SizeType>(SCALE_FLAG.size()), allocator);
+		pkgDoc.AddMember(rapidjson::StringRef("chromium-args"), val, allocator);
+	} else if (argsIt->value.IsString()) {
+		std::string_view existing(argsIt->value.GetString(), argsIt->value.GetStringLength());
+		if (existing.find(SCALE_FLAG_KEY) != std::string_view::npos) {
+			return info;
+		}
+
+		while (!existing.empty() && (existing.back() == ' ' || existing.back() == '\t')) {
+			existing.remove_suffix(1);
+		}
+
+		std::string updated;
+		if (existing.empty()) {
+			updated = std::string(SCALE_FLAG);
+		} else {
+			updated = StrHelper::Concat(existing, " ", SCALE_FLAG);
+		}
+		argsIt->value.SetString(updated.c_str(), static_cast<rapidjson::SizeType>(updated.size()), allocator);
+	} else {
+		return info;
+	}
+
+	rapidjson::StringBuffer buffer;
+	rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
+	writer.SetIndent(' ', 4);
+	pkgDoc.Accept(writer);
+
+	const std::filesystem::path tmpPath = exeDir / L"package.json.magpie.tmp";
+	const std::string_view outText(buffer.GetString(), buffer.GetSize());
+	bool written = false;
+	if (Win32Helper::WriteTextFile(tmpPath.c_str(), outText)) {
+		if (MoveFileExW(tmpPath.c_str(), packageJsonPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+			written = true;
+		} else {
+			DeleteFileW(tmpPath.c_str());
+			written = Win32Helper::WriteTextFile(packageJsonPath.c_str(), outText);
+		}
+	}
+
+	if (written) {
+		info.rpgMakerPackageJsonPatched = true;
+		Logger::Get().Info(fmt::format("已自动为 RPG Maker 游戏写入 {}: {}",
+			SCALE_FLAG, StrHelper::UTF16ToUTF8(packageJsonPath.native())));
+	} else {
+		Logger::Get().Warn(fmt::format("写入 RPG Maker package.json 失败: {}",
+			StrHelper::UTF16ToUTF8(packageJsonPath.native())));
+	}
+
+	return info;
 }
 
 ScalingWindow::ScalingWindow() noexcept {}
@@ -61,6 +358,7 @@ ScalingError ScalingWindow::_StartImpl(HWND hwndSrc) noexcept {
 #endif
 
 	_runtimeError = ScalingError::NoError;
+	_srcResolutionInfo = {};
 	_isFirstFrame = true;
 	_isResizingOrMoving = false;
 	_isPreparingForResizing = false;
@@ -302,6 +600,8 @@ ScalingError ScalingWindow::_StartImpl(HWND hwndSrc) noexcept {
 			return ScalingError::Maximized;
 		}
 	}
+
+	_srcResolutionInfo = InspectSrcResolutionAndPatchRpgm(hwndSrc);
 
 	_renderer = std::make_unique<class Renderer>();
 	ScalingError error = _renderer->Initialize(_hwndRenderer, _options.overlayOptions);
@@ -1235,6 +1535,14 @@ void ScalingWindow::_Show() noexcept {
 	if (_options.IsKeepScreenOn()) {
 		_keepScreenOnGuard = KeepScreenOnHelper::EnableKeepScreenOn();
 	}
+
+	if (_srcResolutionInfo.rpgMakerPackageJsonPatched) {
+		LocalizationService& ls = LocalizationService::Get();
+		ShowToast(
+			ls.GetLocalizedString(L"Message_RpgmDpiPatched_Title"),
+			ls.GetLocalizedString(L"Message_RpgmDpiPatched_Content")
+		);
+	}
 	
 	// 模拟独占全屏
 	if (_options.IsSimulateExclusiveFullscreen()) {
@@ -2156,3 +2464,4 @@ void ScalingWindow::_DelayedStop(bool onSrcHung, bool onSrcRepositioning) const 
 }
 
 }
+// NOLINTEND(clang-analyzer-core.NullPointerArithm)

@@ -1138,4 +1138,31 @@
   <data name="ScalingModes_EffectParametersFlyout_Reset.Text" xml:space="preserve">
     <value>重置为默认值</value>
   </data>
+  <data name="Overlay_Profiler_SourceResolution" xml:space="preserve">
+    <value>源分辨率</value>
+  </data>
+  <data name="Overlay_Profiler_NativeResolution" xml:space="preserve">
+    <value>原生分辨率</value>
+  </data>
+  <data name="Overlay_Profiler_NativeResolution_Match" xml:space="preserve">
+    <value>一致</value>
+  </data>
+  <data name="Overlay_Profiler_NativeResolution_Mismatch" xml:space="preserve">
+    <value>偏差</value>
+  </data>
+  <data name="Overlay_Profiler_OutputResolution" xml:space="preserve">
+    <value>输出分辨率</value>
+  </data>
+  <data name="Overlay_Profiler_DpiScaled" xml:space="preserve">
+    <value>DPI 拉伸: {}% (逻辑约 {}x{})</value>
+  </data>
+  <data name="Overlay_Profiler_RpgmDpiPatched" xml:space="preserve">
+    <value>已自动写入 package.json，请重启游戏</value>
+  </data>
+  <data name="Message_RpgmDpiPatched_Title" xml:space="preserve">
+    <value>已修复 RPG Maker DPI 缩放</value>
+  </data>
+  <data name="Message_RpgmDpiPatched_Content" xml:space="preserve">
+    <value>已自动向 package.json 写入 --force-device-scale-factor=1，请重启游戏生效。</value>
+  </data>
 </root>
