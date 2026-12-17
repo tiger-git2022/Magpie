@@ -65,11 +65,18 @@ jobs:
         env:
           HEAD_SHA: ${{ steps.check.outputs.head }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git merge --no-ff --no-commit "upstream/$UPSTREAM_BRANCH"
+          # GitHub Actions passes `bash -e` by default; allow expected merge conflicts
+          # so we can restore fork-owned paths before checking real conflicts.
+          if ! git merge --no-ff --no-commit "upstream/$UPSTREAM_BRANCH"; then
+            if [ ! -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
+              echo "git merge failed before entering a merge state."
+              exit 1
+            fi
+          fi
 
           # Keep fork's own workflows, version file, and local Conan override.
           git rm -r -q -f --cached --ignore-unmatch -- .github/workflows .github/fork-version .github/conan
@@ -173,11 +180,19 @@ jobs:
               echo "合并和编译都成功了，但推送被拒绝。如果上游改动了 \`.github/workflows\`，GITHUB_TOKEN 没有推送权限，"
               echo "需要在仓库 Secrets 里配置 \`SYNC_TOKEN\`（有 Contents 和 Workflows 写权限的 PAT）。"
             else
-              echo "### 工作流在合并前出错"
+              echo "### 合并或工作流执行出错"
               echo
               echo "请查看运行日志。"
             fi
           } > "$body"
+
+          cat "$body" >> "$GITHUB_STEP_SUMMARY"
+
+          has_issues=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues' 2>/dev/null || echo "false")
+          if [ "$has_issues" != "true" ]; then
+            echo "::error::Upstream sync failed and Issues are disabled on $GITHUB_REPOSITORY; see job summary for details."
+            exit 1
+          fi
 
           title="Upstream sync failed: $UPSTREAM_BRANCH"
           existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" \
