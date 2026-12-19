@@ -14,7 +14,6 @@ on:
       - main
     paths:
       - '.github/workflows/tiger-ci.yml'
-      - '.github/conan/**'
       - 'Magpie.slnx'
       - '*.props'
       - 'scripts/publish.py'
@@ -34,15 +33,13 @@ jobs:
           python-version: '3.14'
 
       - name: Setup Conan
-        run: |
-          pip install conan
-          conan export .github/conan/kuba-zip --version=0.3.2 --user=tiger --channel=local
+        run: pip install conan
 
       - name: Load Conan cache
         uses: actions/cache@v6
         with:
           path: ~/.conan2/p
-          key: Conan-${{ hashFiles('src/**/conanfile.txt', '.github/conan/**') }}-clang-cl-x64
+          key: Conan-${{ hashFiles('src/**/conanfile.txt') }}-clang-cl-x64
 
       - name: Build
         run: python scripts/publish.py --compiler=clang-cl --platform=x64

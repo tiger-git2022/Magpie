@@ -98,16 +98,14 @@ jobs:
 
       - name: Setup Conan
         if: steps.version.outputs.skip != 'true'
-        run: |
-          pip install conan
-          conan export .github/conan/kuba-zip --version=0.3.2 --user=tiger --channel=local
+        run: pip install conan
 
       - name: Load Conan cache
         if: steps.version.outputs.skip != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.conan2/p
-          key: Conan-${{ hashFiles('src/**/conanfile.txt', '.github/conan/**') }}-clang-cl-x64
+          key: Conan-${{ hashFiles('src/**/conanfile.txt') }}-clang-cl-x64
 
       - name: Build x64
         if: steps.version.outputs.skip != 'true'
